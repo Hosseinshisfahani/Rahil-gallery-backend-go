@@ -45,15 +45,20 @@ func main() {
 		Workers:   cfg.SMSBulkMaxConcurrency,
 	}
 
-	stopCron, err := service.StartBirthdayCron(ctx, &service.BirthdayRunner{
-		Customers: customers,
-		SMS:       smsProvider,
-		Template:  cfg.KavenegarBirthdayTemplate,
-	}, cfg.SMSBirthdayCron, cfg.SMSBirthdayTZ)
-	if err != nil {
-		log.Fatalf("birthday cron: %v", err)
+	if cfg.KavenegarEnabled && cfg.SMSBirthdayEnabled {
+		stopCron, err := service.StartBirthdayCron(ctx, &service.BirthdayRunner{
+			Customers: customers,
+			SMS:       smsProvider,
+			Sender:    cfg.SMSBirthdaySender,
+			Message:   cfg.SMSBirthdayMessage,
+		}, cfg.SMSBirthdayCron, cfg.SMSBirthdayTZ)
+		if err != nil {
+			log.Fatalf("birthday cron: %v", err)
+		}
+		defer stopCron()
+	} else {
+		log.Print("sms: birthday cron disabled")
 	}
-	defer stopCron()
 
 	app := handler.NewApp(handler.AppDeps{
 		Pool:      pool,

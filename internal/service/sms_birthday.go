@@ -14,10 +14,14 @@ import (
 type BirthdayRunner struct {
 	Customers *repository.Repository
 	SMS       model.Provider
-	Template  string
+	Sender    string
+	Message   string
 }
 
 func (r *BirthdayRunner) Run(ctx context.Context, now time.Time) error {
+	if _, noop := r.SMS.(*NoopProvider); noop {
+		return nil
+	}
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	recs, err := r.Customers.ListBirthdayToday(ctx, day)
 	if err != nil {
@@ -26,11 +30,11 @@ func (r *BirthdayRunner) Run(ctx context.Context, now time.Time) error {
 
 	var sent, skippedInvalid, skippedDup, failed int
 	for _, rec := range recs {
-		already, err := r.Customers.WasBirthdaySMSSent(ctx, rec.ID, day)
+		claimed, err := r.Customers.ClaimBirthday(ctx, rec.ID, day, BirthdayStatusFailed)
 		if err != nil {
 			return err
 		}
-		if already {
+		if !claimed {
 			skippedDup++
 			continue
 		}
@@ -38,20 +42,25 @@ func (r *BirthdayRunner) Run(ctx context.Context, now time.Time) error {
 		receptor, err := model.NormalizeReceptor(rec.Phone)
 		if err != nil {
 			skippedInvalid++
-			_ = r.Customers.RecordBirthdaySMS(ctx, rec.ID, day, BirthdayStatusSkippedInvalidPhone, err.Error())
+			if err := r.Customers.FinishBirthday(ctx, rec.ID, day, BirthdayStatusSkippedInvalidPhone, "Invalid phone"); err != nil {
+				return err
+			}
 			continue
 		}
 
-		token := lookupToken(rec.FirstName)
-		err = r.SMS.SendLookup(ctx, receptor, r.Template, map[string]string{"token": token})
-		if err != nil {
+		message := strings.ReplaceAll(r.Message, "{name}", lookupToken(rec.FirstName))
+		result, err := r.SMS.SendBulk(ctx, r.Sender, []string{receptor}, message)
+		status, detail := BirthdayStatusSent, ""
+		if err != nil || result.Accepted != 1 || len(result.MessageIDs) != 1 || result.MessageIDs[0] == "0" || result.MessageIDs[0] == "" {
 			failed++
-			_ = r.Customers.RecordBirthdaySMS(ctx, rec.ID, day, BirthdayStatusFailed, err.Error())
-			continue
+			// Transport errors may contain the API key in the URL.
+			status, detail = BirthdayStatusFailed, "Acceptance unconfirmed; check Kavenegar"
+		} else {
+			sent++
 		}
-
-		sent++
-		_ = r.Customers.RecordBirthdaySMS(ctx, rec.ID, day, BirthdayStatusSent, "")
+		if err := r.Customers.FinishBirthday(ctx, rec.ID, day, status, detail); err != nil {
+			return err
+		}
 	}
 
 	log.Printf("birthday_sms_run candidates=%d sent=%d skipped_invalid=%d skipped_dup=%d failed=%d",
@@ -59,7 +68,7 @@ func (r *BirthdayRunner) Run(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// %token cannot contain spaces (Kavenegar rule for your approved template).
+// Use the first given name in the greeting.
 func lookupToken(firstName string) string {
 	name := strings.TrimSpace(firstName)
 	if name == "" {

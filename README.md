@@ -28,16 +28,21 @@ make seed-small
 
 ## SMS (Kavenegar)
 
-Bulk send and birthday Lookup are Go-owned. Local default is the noop provider until `KAVENEGAR_ENABLED=true`.
+Bulk send and direct birthday SMS are Go-owned. Local default is the noop provider until `KAVENEGAR_ENABLED=true`.
 
 | Env | Notes |
 |-----|--------|
 | `KAVENEGAR_API_KEY` | Panel API key |
 | `KAVENEGAR_SENDER` / `SMS_SENDER_ID` | Sender line — must be authorized for that key |
-| `KAVENEGAR_BIRTHDAY_TEMPLATE` | Approved Lookup template name (default `birthday`) |
+| `SMS_BIRTHDAY_ENABLED` | Defaults to false. Enable explicitly after deployment, including upgrades from Lookup. |
+| `SMS_BIRTHDAY_SENDER` | Dedicated authorized sender, default 1000009540 |
+| `SMS_BIRTHDAY_MESSAGE` | Required when enabled. See .env.example for {name} substitution. |
+| `SMS_BIRTHDAY_TZ` | Asia/Tehran by default |
 | `KAVENEGAR_ENABLED` | `false` → noop; `true` → live API |
 | `SMS_BIRTHDAY_CRON` | Quote the cron expr (e.g. `"0 9 * * *"`) |
 | `SMS_BULK_BATCH_SIZE` | Max 200 (Kavenegar send limit) |
+
+Birthday sends require both switches. Pass the new variables to the Go container and recreate it. The daily job matches active CRM customer birthdays stored as Gregorian dates by Jalali month and day (Esfand 30 only in leap years). Check birthday_sms_run and sms_birthday_log. Sent means API acceptance, not delivery. Each customer/date is claimed once, including failures. Reconcile uncertain attempts with the provider before any manual resend. Stop old workers before enabling the new version.
 
 **Live QA tip:** If bulk jobs fail with provider status **427** (`استفاده از این خط نیازمند ایجاد سطح دسترسی می باشد`), grant access for the configured sender line on that API key in the Kavenegar console, or set `KAVENEGAR_SENDER` to a line already allowed. Failed job details appear as `lastError` on `GET /api/v1/admin/sms/jobs` and on `/admin/sms`.
 
