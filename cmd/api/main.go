@@ -26,6 +26,7 @@ func main() {
 
 	customers := repository.NewRepository(pool)
 	jobs := repository.NewJobRepository(pool)
+	smsAutomation := service.NewSMSAutomationService(repository.NewSMSAutomationRepository(pool))
 	smsProvider := service.NewProvider(cfg)
 	tokens := service.NewJWTProvider(cfg)
 	authSvc := service.NewAuthService(
@@ -56,14 +57,15 @@ func main() {
 	defer stopCron()
 
 	app := handler.NewApp(handler.AppDeps{
-		Pool:      pool,
-		Config:    cfg,
-		Tokens:    tokens,
-		Auth:      authSvc,
-		Customers: customers,
-		Customer:  customerSvc,
-		Bulk:      bulk,
-		Jobs:      jobs,
+		Pool:          pool,
+		Config:        cfg,
+		Tokens:        tokens,
+		Auth:          authSvc,
+		Customers:     customers,
+		Customer:      customerSvc,
+		Bulk:          bulk,
+		Jobs:          jobs,
+		SMSAutomation: smsAutomation,
 	})
 
 	go func() {

@@ -43,6 +43,26 @@ Bulk send and birthday Lookup are Go-owned. Local default is the noop provider u
 
 **Filter tip:** Bulk SMS uses the same customer filters as the list. Quick search alone must not send `gender: "all"` as an advanced filter (fixed in client + server).
 
+### Birthday automation settings API
+
+The new administration endpoints use the `sms_automations` and `sms_templates` tables (migration 000018). They require an access token with the `admin` role. Staff retain access to the existing SMS job reports.
+
+Base path: `/api/v1/admin/sms/automations/birthday`
+
+| Method | Path (relative to base) | Body |
+|--------|-------------------------|------|
+| GET | (base) | — |
+| PUT | (base) | `{"enabled":false,"sender":"1000009540","sendTime":"09:00"}` |
+| POST | /templates | `{"message":"{name} عزیز، تولدتان مبارک!","enabled":true}` |
+| PUT | /templates/:id | `{"message":"Updated message","enabled":false}` |
+| DELETE | /templates/:id | — |
+
+GET and PUT return the automation settings and its full template list. Creation defaults to enabled when the template's enabled field is omitted. PUT operations require all listed fields. The authenticated admin's ID is saved as updatedBy on writes that create or update records.
+
+These endpoints only persist configuration. The existing birthday Lookup runner does not yet read these tables; the direct-send test endpoint and Jalali scheduler integration are pending. Keep `KAVENEGAR_ENABLED=false` when testing this stage locally.
+
+Run the route-level tests with `go test ./internal/handler -run TestSMSAutomation -count=1`.
+
 ## Project layout
 
 ```

@@ -8,12 +8,13 @@ import (
 )
 
 type AppDeps struct {
-	Pool      *pgxpool.Pool
-	Config    config.Config
-	Tokens    service.JWTProvider
-	Auth      *service.AuthService
-	Customers *repository.Repository
-	Customer  *service.CustomerService
-	Bulk      *service.BulkService
-	Jobs      *repository.JobRepository
+	Pool          *pgxpool.Pool
+	Config        config.Config
+	Tokens        service.JWTProvider
+	Auth          *service.AuthService
+	Customers     *repository.Repository
+	Customer      *service.CustomerService
+	Bulk          *service.BulkService
+	Jobs          *repository.JobRepository
+	SMSAutomation *service.SMSAutomationService
 }

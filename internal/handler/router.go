@@ -42,6 +42,10 @@ func NewApp(deps AppDeps) *fiber.App {
 		RegisterAdminSMSRoutes(api, deps.Tokens, deps.Jobs)
 	}
 
+	if deps.SMSAutomation != nil {
+		RegisterAdminSMSAutomationRoutes(api, deps.Tokens, deps.SMSAutomation)
+	}
+
 	return app
 }
 
