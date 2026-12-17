@@ -322,15 +322,19 @@ func (r *Repository) SoftDelete(ctx context.Context, id model.ID) error {
 }
 
 func (r *Repository) ListBirthdayToday(ctx context.Context, day time.Time) ([]model.BirthdayRecipient, error) {
+	today := jalaliDay(day)
+	if today < 0 {
+		return nil, fmt.Errorf("unsupported birthday run date")
+	}
 	const q = `
-SELECT id, first_name, last_name, phone
-FROM customers
-WHERE deleted_at IS NULL
-  AND birthday IS NOT NULL
-  AND EXTRACT(MONTH FROM birthday) = EXTRACT(MONTH FROM $1::date)
-  AND EXTRACT(DAY FROM birthday) = EXTRACT(DAY FROM $1::date)
-`
-	rows, err := r.pool.Query(ctx, q, day)
+SELECT c.id, c.first_name, c.last_name, c.phone, c.birthday
+FROM customers c
+WHERE c.deleted_at IS NULL AND c.birthday IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM sms_birthday_log l WHERE l.customer_id = c.id AND l.sent_on = $1::text::date
+  )
+ORDER BY c.id`
+	rows, err := r.pool.Query(ctx, q, day.Format("2006-01-02"))
 	if err != nil {
 		return nil, fmt.Errorf("list birthday today: %w", err)
 	}
@@ -339,10 +343,13 @@ WHERE deleted_at IS NULL
 	var out []model.BirthdayRecipient
 	for rows.Next() {
 		var rec model.BirthdayRecipient
-		if err := rows.Scan(&rec.ID, &rec.FirstName, &rec.LastName, &rec.Phone); err != nil {
+		var birthday time.Time
+		if err := rows.Scan(&rec.ID, &rec.FirstName, &rec.LastName, &rec.Phone, &birthday); err != nil {
 			return nil, err
 		}
-		out = append(out, rec)
+		if jalaliDay(birthday) == today {
+			out = append(out, rec)
+		}
 	}
 	return out, rows.Err()
 }
@@ -371,22 +378,25 @@ ORDER BY c.created_at DESC`
 	return out, rows.Err()
 }
 
-func (r *Repository) WasBirthdaySMSSent(ctx context.Context, customerID model.ID, day time.Time) (bool, error) {
-	const q = `SELECT EXISTS(
-		SELECT 1 FROM sms_birthday_log WHERE customer_id = $1 AND sent_on = $2::date
-	)`
-	var exists bool
-	err := r.pool.QueryRow(ctx, q, customerID, day).Scan(&exists)
-	return exists, err
-}
-
-func (r *Repository) RecordBirthdaySMS(ctx context.Context, customerID model.ID, day time.Time, status, errMsg string) error {
+// ClaimBirthday reserves the customer/day before any provider request.
+func (r *Repository) ClaimBirthday(ctx context.Context, customerID model.ID, day time.Time) (bool, error) {
 	const q = `
 INSERT INTO sms_birthday_log (customer_id, sent_on, status, error_message)
-VALUES ($1, $2::date, $3, NULLIF($4, ''))
-ON CONFLICT (customer_id, sent_on) DO NOTHING
-`
-	_, err := r.pool.Exec(ctx, q, customerID, day, status, errMsg)
+VALUES ($1, $2::text::date, 'pending', 'Unconfirmed attempt; reconcile before manual resend')
+ON CONFLICT (customer_id, sent_on) DO NOTHING`
+	tag, err := r.pool.Exec(ctx, q, customerID, day.Format("2006-01-02"))
+	return tag.RowsAffected() == 1, err
+}
+
+func (r *Repository) FinishBirthday(ctx context.Context, customerID model.ID, day time.Time, status, detail, providerID string) error {
+	const q = `
+UPDATE sms_birthday_log
+SET status = $3, error_message = NULLIF($4, ''), provider_message_id = NULLIF($5, '')
+WHERE customer_id = $1 AND sent_on = $2::text::date AND status = 'pending'`
+	tag, err := r.pool.Exec(ctx, q, customerID, day.Format("2006-01-02"), status, detail, providerID)
+	if err == nil && tag.RowsAffected() != 1 {
+		return fmt.Errorf("birthday claim missing")
+	}
 	return err
 }
 

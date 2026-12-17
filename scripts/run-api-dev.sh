@@ -37,6 +37,8 @@ run_docker() {
 		-e "JWT_ACCESS_TTL=${JWT_ACCESS_TTL:-15m}" \
 		-e "JWT_REFRESH_TTL=${JWT_REFRESH_TTL:-168h}" \
 		-e "CUSTOMER_SIGNATURES_DIR=/app/data/customer-signatures" \
+		-e KAVENEGAR_ENABLED -e KAVENEGAR_API_KEY -e KAVENEGAR_SENDER -e SMS_SENDER_ID \
+		-e SMS_BULK_BATCH_SIZE -e SMS_BULK_MAX_CONCURRENCY \
 		-v "$API_BIN:/app/api:ro" \
 		-v "$ROOT/data/customer-signatures:/app/data/customer-signatures" \
 		alpine:3.20 /app/api >/dev/null

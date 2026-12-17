@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"log"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -22,12 +24,14 @@ func RegisterAdminSMSAutomationRoutes(router fiber.Router, tokens service.JWTPro
 	admin.Post("/templates", h.CreateTemplate)
 	admin.Put("/templates/:id", h.UpdateTemplate)
 	admin.Delete("/templates/:id", h.DeleteTemplate)
+	admin.Post("/test", h.SendTest)
 }
 
 type updateSMSAutomationBody struct {
 	Enabled  *bool   `json:"enabled"`
 	Sender   *string `json:"sender"`
 	SendTime *string `json:"sendTime"`
+	SelectedTemplateID *string `json:"selectedTemplateId"`
 }
 
 type smsTemplateBody struct {
@@ -55,8 +59,17 @@ func (h *AdminSMSAutomationHandler) Update(c *fiber.Ctx) error {
 	if body.Enabled == nil || body.Sender == nil || body.SendTime == nil {
 		return c.Status(fiber.StatusBadRequest).JSON(Fail("VALIDATION_ERROR", "enabled, sender and sendTime are required"))
 	}
+	var selected *model.ID
+	if body.SelectedTemplateID != nil {
+		id, err := uuid.Parse(*body.SelectedTemplateID)
+		if err != nil || id == uuid.Nil {
+			return c.Status(fiber.StatusBadRequest).JSON(Fail("VALIDATION_ERROR", "invalid selectedTemplateId"))
+		}
+		selected = &id
+	}
 	result, err := h.service.Update(c.Context(), model.SMSBirthdayEvent, model.SMSAutomationSettings{
 		Enabled: *body.Enabled, Sender: *body.Sender, SendTime: *body.SendTime,
+		SelectedTemplateID: selected,
 	}, actor)
 	if err != nil {
 		return smsAutomationError(c, err)
@@ -125,8 +138,36 @@ func (h *AdminSMSAutomationHandler) DeleteTemplate(c *fiber.Ctx) error {
 	return c.JSON(OK(fiber.Map{"id": id}))
 }
 
+type sendBirthdayTestBody struct {
+	Phone string `json:"phone"`
+	Name  string `json:"name"`
+}
+
+func (h *AdminSMSAutomationHandler) SendTest(c *fiber.Ctx) error {
+	var body sendBirthdayTestBody
+	if err := c.BodyParser(&body); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(Fail("INVALID_JSON", "invalid request body"))
+	}
+	if _, err := model.NormalizeReceptor(body.Phone); err != nil {
+		return smsAutomationError(c, err)
+	}
+	ctx, cancel := context.WithTimeout(c.Context(), 35*time.Second)
+	defer cancel()
+	result, err := h.service.SendBirthdayTest(ctx, body.Phone, body.Name)
+	if err != nil {
+		return smsAutomationError(c, err)
+	}
+	return c.JSON(OK(fiber.Map{"accepted": true, "messageId": result.MessageID, "providerStatus": result.Status}))
+}
+
 func smsAutomationError(c *fiber.Ctx, err error) error {
 	switch {
+	case errors.Is(err, model.ErrSMSDisabled):
+		return c.Status(fiber.StatusServiceUnavailable).JSON(Fail("sms_disabled", "real SMS sending is disabled"))
+	case errors.Is(err, model.ErrProviderFailed):
+		return c.Status(fiber.StatusBadGateway).JSON(Fail("provider_failed", err.Error()))
+	case errors.Is(err, model.ErrInvalidReceptor):
+		return c.Status(fiber.StatusBadRequest).JSON(Fail("VALIDATION_ERROR", "invalid Iranian mobile number"))
 	case errors.Is(err, model.ErrInvalidInput):
 		return c.Status(fiber.StatusBadRequest).JSON(Fail("VALIDATION_ERROR", err.Error()))
 	case errors.Is(err, model.ErrUnauthorized):

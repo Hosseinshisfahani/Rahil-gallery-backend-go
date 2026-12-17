@@ -28,15 +28,13 @@ make seed-small
 
 ## SMS (Kavenegar)
 
-Bulk send and birthday Lookup are Go-owned. Local default is the noop provider until `KAVENEGAR_ENABLED=true`.
+Bulk send and personalized birthday SMS are Go-owned. Local default is the noop provider until `KAVENEGAR_ENABLED=true`. Birthday test and scheduled sends use the direct send API and the sender and selected template stored in PostgreSQL.
 
 | Env | Notes |
 |-----|--------|
 | `KAVENEGAR_API_KEY` | Panel API key |
 | `KAVENEGAR_SENDER` / `SMS_SENDER_ID` | Sender line — must be authorized for that key |
-| `KAVENEGAR_BIRTHDAY_TEMPLATE` | Approved Lookup template name (default `birthday`) |
 | `KAVENEGAR_ENABLED` | `false` → noop; `true` → live API |
-| `SMS_BIRTHDAY_CRON` | Quote the cron expr (e.g. `"0 9 * * *"`) |
 | `SMS_BULK_BATCH_SIZE` | Max 200 (Kavenegar send limit) |
 
 **Live QA tip:** If bulk jobs fail with provider status **427** (`استفاده از این خط نیازمند ایجاد سطح دسترسی می باشد`), grant access for the configured sender line on that API key in the Kavenegar console, or set `KAVENEGAR_SENDER` to a line already allowed. Failed job details appear as `lastError` on `GET /api/v1/admin/sms/jobs` and on `/admin/sms`.
@@ -45,23 +43,24 @@ Bulk send and birthday Lookup are Go-owned. Local default is the noop provider u
 
 ### Birthday automation settings API
 
-The new administration endpoints use the `sms_automations` and `sms_templates` tables (migration 000018). They require an access token with the `admin` role. Staff retain access to the existing SMS job reports.
+The new administration endpoints use the `sms_automations` and `sms_templates` tables (migrations 000018 and 000019). They require an access token with the `admin` role. Staff retain access to the existing SMS job reports.
 
 Base path: `/api/v1/admin/sms/automations/birthday`
 
 | Method | Path (relative to base) | Body |
 |--------|-------------------------|------|
 | GET | (base) | — |
-| PUT | (base) | `{"enabled":false,"sender":"1000009540","sendTime":"09:00"}` |
+| PUT | (base) | `{"enabled":false,"sender":"1000009540","sendTime":"09:00","selectedTemplateId":"<template UUID>"}` |
 | POST | /templates | `{"message":"{name} عزیز، تولدتان مبارک!","enabled":true}` |
 | PUT | /templates/:id | `{"message":"Updated message","enabled":false}` |
 | DELETE | /templates/:id | — |
+| POST | /test | `{"phone":"<your own Iranian mobile>","name":"مریم"}` |
 
-GET and PUT return the automation settings and its full template list. Creation defaults to enabled when the template's enabled field is omitted. PUT operations require all listed fields. The authenticated admin's ID is saved as updatedBy on writes that create or update records.
+GET and PUT return the automation settings and its full template list. Creation defaults to enabled when the template's enabled field is omitted. PUT operations require enabled, sender and sendTime for settings; selectedTemplateId is optional and omitted/null preserves selection. Only an enabled template belonging to the automation can be selected. Template PUT requires message and enabled. The authenticated admin's ID is saved as updatedBy on writes that create or update records.
 
-These endpoints only persist configuration. The existing birthday Lookup runner does not yet read these tables; the direct-send test endpoint and Jalali scheduler integration are pending. Keep `KAVENEGAR_ENABLED=false` when testing this stage locally.
+The birthday runner checks settings every minute in Asia/Tehran and processes today's Jalali anniversaries at or after the configured time. If the backend was down at send time, it catches up on the same day. Esfand 30 is matched only in leap years. A completed run does not send again that day. A missing, disabled or deleted selected template prevents sending. Changes apply on the next run; an in-progress run uses the settings it loaded. The migration selects the sole enabled template when exactly one exists. The customer/day is claimed in sms_birthday_log before contacting Kavenegar, including across replicas and restarts. Pending or failed attempts are not automatically repeated; reconcile provider_message_id/status before any manual resend. Sent means provider acceptance, not delivery. The test endpoint sends only to the explicit number and works while automatic sending is off; it requires KAVENEGAR_ENABLED=true and a valid key. For local QA keep the automation disabled until a test SMS to your own number is successful.
 
-Run the route-level tests with `go test ./internal/handler -run TestSMSAutomation -count=1`.
+Run focused tests with `go test ./internal/handler ./internal/service ./internal/repository -run 'Test(SMSAutomation|Birthday|Jalali|KavenegarDirect)' -count=1`. The tests use fakes and do not send real SMS.
 
 ## Project layout
 

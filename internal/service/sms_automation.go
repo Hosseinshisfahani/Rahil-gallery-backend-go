@@ -22,10 +22,11 @@ type SMSAutomationStore interface {
 
 type SMSAutomationService struct {
 	store SMSAutomationStore
+	direct model.DirectSMSProvider
 }
 
-func NewSMSAutomationService(store SMSAutomationStore) *SMSAutomationService {
-	return &SMSAutomationService{store: store}
+func NewSMSAutomationService(store SMSAutomationStore, direct model.DirectSMSProvider) *SMSAutomationService {
+	return &SMSAutomationService{store: store, direct: direct}
 }
 
 var smsSenderPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
@@ -74,4 +75,50 @@ func validateSMSTemplate(input model.SMSTemplateInput) (model.SMSTemplateInput, 
 		return input, fmt.Errorf("%w: message must contain 1 to %d valid characters", model.ErrInvalidInput, MaxBulkMessageRunes)
 	}
 	return input, nil
+}
+
+func (s *SMSAutomationService) SendBirthdayTest(ctx context.Context, phone, name string) (model.DirectSMSResult, error) {
+	a, err := s.Get(ctx, model.SMSBirthdayEvent)
+	if err != nil {
+		return model.DirectSMSResult{}, err
+	}
+	template, err := selectedBirthdayTemplate(a)
+	if err != nil {
+		return model.DirectSMSResult{}, err
+	}
+	return sendBirthdayMessage(ctx, s.direct, a.Sender, template.Message, phone, name)
+}
+
+func selectedBirthdayTemplate(a *model.SMSAutomation) (*model.SMSTemplate, error) {
+	if a.SelectedTemplateID != nil {
+		for _, t := range a.Templates {
+			if t.ID == *a.SelectedTemplateID && t.AutomationID == a.ID && t.Enabled {
+				return &t, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("%w: select an enabled birthday template", model.ErrInvalidInput)
+}
+
+func sendBirthdayMessage(ctx context.Context, sms model.DirectSMSProvider, sender, template, phone, name string) (model.DirectSMSResult, error) {
+	if sms == nil {
+		return model.DirectSMSResult{}, model.ErrSMSDisabled
+	}
+	receptor, err := model.NormalizeReceptor(phone)
+	if err != nil {
+		return model.DirectSMSResult{}, err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = LookupFallbackToken
+	}
+	message := strings.ReplaceAll(template, "{name}", name)
+	valid, err := validateSMSTemplate(model.SMSTemplateInput{Message: message})
+	if err != nil {
+		return model.DirectSMSResult{}, err
+	}
+	if !smsSenderPattern.MatchString(sender) {
+		return model.DirectSMSResult{}, fmt.Errorf("%w: invalid sender", model.ErrInvalidInput)
+	}
+	return sms.SendDirect(ctx, sender, receptor, valid.Message)
 }

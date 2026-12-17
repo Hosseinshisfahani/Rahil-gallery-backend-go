@@ -2,81 +2,99 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log"
-	"strings"
+	"sync"
 	"time"
-	"unicode"
 
 	"github.com/rahil-gallery/rahil-gallery-server/internal/model"
-	"github.com/rahil-gallery/rahil-gallery-server/internal/repository"
 )
 
+type BirthdayStore interface {
+	ListBirthdayToday(context.Context, time.Time) ([]model.BirthdayRecipient, error)
+	ClaimBirthday(context.Context, model.ID, time.Time) (bool, error)
+	FinishBirthday(context.Context, model.ID, time.Time, string, string, string) error
+}
+
+type BirthdaySettingsReader interface {
+	Get(context.Context, string) (*model.SMSAutomation, error)
+}
+
 type BirthdayRunner struct {
-	Customers *repository.Repository
-	SMS       model.Provider
-	Template  string
+	Customers BirthdayStore
+	Settings  BirthdaySettingsReader
+	SMS       model.DirectSMSProvider
+
+	mu               sync.Mutex
+	lastCompletedDay string
 }
 
 func (r *BirthdayRunner) Run(ctx context.Context, now time.Time) error {
-	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	recs, err := r.Customers.ListBirthdayToday(ctx, day)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.SMS == nil {
+		return nil
+	}
+	if _, noop := r.SMS.(*NoopProvider); noop {
+		return nil
+	}
+
+	// Settings are reread on every tick, including after a completed run.
+	a, err := r.Settings.Get(ctx, model.SMSBirthdayEvent)
 	if err != nil {
 		return err
 	}
-
-	var sent, skippedInvalid, skippedDup, failed int
-	for _, rec := range recs {
-		already, err := r.Customers.WasBirthdaySMSSent(ctx, rec.ID, day)
+	if !a.Enabled || now.Format("15:04") < a.SendTime {
+		return nil
+	}
+	dayKey := now.Format("2006-01-02")
+	if r.lastCompletedDay == dayKey {
+		return nil
+	}
+	template, err := selectedBirthdayTemplate(a)
+	if err != nil {
+		return err
+	}
+	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	recipients, err := r.Customers.ListBirthdayToday(ctx, day)
+	if err != nil {
+		return err
+	}
+	var sent, skippedInvalid, skippedDuplicate, failed int
+	for _, rec := range recipients {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		claimed, err := r.Customers.ClaimBirthday(ctx, rec.ID, day)
 		if err != nil {
 			return err
 		}
-		if already {
-			skippedDup++
+		if !claimed {
+			skippedDuplicate++
 			continue
 		}
-
-		receptor, err := model.NormalizeReceptor(rec.Phone)
-		if err != nil {
+		result, err := sendBirthdayMessage(ctx, r.SMS, a.Sender, template.Message, rec.Phone, rec.FirstName)
+		status, detail := BirthdayStatusSent, ""
+		switch {
+		case errors.Is(err, model.ErrInvalidReceptor):
+			status, detail = BirthdayStatusSkippedInvalidPhone, "invalid phone"
 			skippedInvalid++
-			_ = r.Customers.RecordBirthdaySMS(ctx, rec.ID, day, BirthdayStatusSkippedInvalidPhone, err.Error())
-			continue
-		}
-
-		token := lookupToken(rec.FirstName)
-		err = r.SMS.SendLookup(ctx, receptor, r.Template, map[string]string{"token": token})
-		if err != nil {
+		case err != nil:
+			status, detail = BirthdayStatusFailed, err.Error()
 			failed++
-			_ = r.Customers.RecordBirthdaySMS(ctx, rec.ID, day, BirthdayStatusFailed, err.Error())
-			continue
+		default:
+			sent++
 		}
-
-		sent++
-		_ = r.Customers.RecordBirthdaySMS(ctx, rec.ID, day, BirthdayStatusSent, "")
+		// Record the outcome even if the run deadline expired during submission.
+		recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		recordErr := r.Customers.FinishBirthday(recordCtx, rec.ID, day, status, detail, result.MessageID)
+		cancel()
+		if recordErr != nil {
+			return recordErr
+		}
 	}
-
+	r.lastCompletedDay = dayKey
 	log.Printf("birthday_sms_run candidates=%d sent=%d skipped_invalid=%d skipped_dup=%d failed=%d",
-		len(recs), sent, skippedInvalid, skippedDup, failed)
+		len(recipients), sent, skippedInvalid, skippedDuplicate, failed)
 	return nil
-}
-
-// %token cannot contain spaces (Kavenegar rule for your approved template).
-func lookupToken(firstName string) string {
-	name := strings.TrimSpace(firstName)
-	if name == "" {
-		return LookupFallbackToken
-	}
-	// take first whitespace-separated word, strip remaining spaces just in case
-	fields := strings.Fields(name)
-	token := fields[0]
-	var b strings.Builder
-	for _, r := range token {
-		if !unicode.IsSpace(r) {
-			b.WriteRune(r)
-		}
-	}
-	out := b.String()
-	if out == "" {
-		return LookupFallbackToken
-	}
-	return out
 }

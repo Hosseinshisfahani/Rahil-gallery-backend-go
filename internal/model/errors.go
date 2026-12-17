@@ -10,4 +10,5 @@ var (
 	ErrInvalidInput    = errors.New("invalid input")
 	ErrInvalidReceptor = errors.New("invalid sms receptor")
 	ErrProviderFailed  = errors.New("sms provider failed")
+	ErrSMSDisabled     = errors.New("real SMS sending is disabled")
 )

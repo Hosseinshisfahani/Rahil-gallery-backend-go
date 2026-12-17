@@ -52,6 +52,12 @@ services:
       JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
       JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-168h}
       CUSTOMER_SIGNATURES_DIR: /app/data/customer-signatures
+      KAVENEGAR_ENABLED: ${KAVENEGAR_ENABLED:-false}
+      KAVENEGAR_API_KEY: ${KAVENEGAR_API_KEY:-}
+      KAVENEGAR_SENDER: ${KAVENEGAR_SENDER:-}
+      SMS_SENDER_ID: ${SMS_SENDER_ID:-}
+      SMS_BULK_BATCH_SIZE: ${SMS_BULK_BATCH_SIZE:-200}
+      SMS_BULK_MAX_CONCURRENCY: ${SMS_BULK_MAX_CONCURRENCY:-3}
     depends_on:
       db:
         condition: service_healthy

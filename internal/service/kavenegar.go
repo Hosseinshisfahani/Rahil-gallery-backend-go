@@ -76,6 +76,27 @@ func (c *Client) SendBulk(ctx context.Context, sender string, receptors []string
 	}, nil
 }
 
+// SendDirect submits a single personalized SMS and checks its individual status.
+func (c *Client) SendDirect(ctx context.Context, sender, receptor, message string) (model.DirectSMSResult, error) {
+	form := url.Values{"sender": {sender}, "receptor": {receptor}, "message": {message}}
+	body, err := c.postForm(ctx, "sms/send.json", form)
+	if err != nil {
+		return model.DirectSMSResult{}, err
+	}
+	var entries []sendEntry
+	if err := json.Unmarshal(body.Entries, &entries); err != nil || len(entries) != 1 || entries[0].MessageID <= 0 {
+		return model.DirectSMSResult{}, fmt.Errorf("%w: unexpected send response", model.ErrProviderFailed)
+	}
+	entry := entries[0]
+	result := model.DirectSMSResult{MessageID: fmt.Sprintf("%d", entry.MessageID), Status: entry.Status}
+	switch entry.Status {
+	case 1, 2, 4, 5, 10:
+		return result, nil
+	default:
+		return result, fmt.Errorf("%w: message status=%d", model.ErrProviderFailed, entry.Status)
+	}
+}
+
 // SendLookup uses verify/lookup.json (birthday templates).
 // Pass tokens["token"] and/or tokens["token10"] depending on your template.
 func (c *Client) SendLookup(ctx context.Context, receptor, template string, tokens map[string]string) error {
@@ -105,12 +126,12 @@ func (c *Client) postForm(ctx context.Context, methodPath string, form url.Value
 	endpoint := fmt.Sprintf("%s/%s/%s", baseURL, c.apiKey, methodPath)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: invalid provider request", model.ErrProviderFailed)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", model.ErrProviderFailed, err)
+		return nil, fmt.Errorf("%w: provider transport failed", model.ErrProviderFailed)
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(res.Body)
@@ -122,7 +143,11 @@ func (c *Client) postForm(ctx context.Context, methodPath string, form url.Value
 		return nil, fmt.Errorf("%w: decode: %v", model.ErrProviderFailed, err)
 	}
 	if parsed.Return.Status != 200 {
-		return nil, fmt.Errorf("%w: status=%d message=%s", model.ErrProviderFailed, parsed.Return.Status, parsed.Return.Message)
+		message := parsed.Return.Message
+		if c.apiKey != "" {
+			message = strings.ReplaceAll(message, c.apiKey, "[redacted]")
+		}
+		return nil, fmt.Errorf("%w: status=%d message=%s", model.ErrProviderFailed, parsed.Return.Status, message)
 	}
 	return &parsed, nil
 }

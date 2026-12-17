@@ -31,10 +31,7 @@ type Config struct {
 	// Kavenegar / SMS
 	KavenegarAPIKey           string
 	KavenegarSender           string
-	KavenegarBirthdayTemplate string
 	KavenegarEnabled          bool
-	SMSBirthdayCron           string
-	SMSBirthdayTZ             string
 	SMSBulkBatchSize          int
 	SMSBulkMaxConcurrency     int
 }
@@ -85,10 +82,7 @@ func Load() (Config, error) {
 		CustomerSignaturesDir:     getEnv("CUSTOMER_SIGNATURES_DIR", "data/customer-signatures"),
 		KavenegarAPIKey:           strings.TrimSpace(os.Getenv("KAVENEGAR_API_KEY")),
 		KavenegarSender:           getEnv("KAVENEGAR_SENDER", getEnv("SMS_SENDER_ID", "")),
-		KavenegarBirthdayTemplate: strings.TrimSpace(getEnv("KAVENEGAR_BIRTHDAY_TEMPLATE", "birthday")),
 		KavenegarEnabled:          getEnv("KAVENEGAR_ENABLED", "false") == "true",
-		SMSBirthdayCron:           getEnv("SMS_BIRTHDAY_CRON", "0 9 * * *"),
-		SMSBirthdayTZ:             getEnv("SMS_BIRTHDAY_TZ", "Asia/Tehran"),
 		SMSBulkBatchSize:          bulkBatchSize,
 		SMSBulkMaxConcurrency:     bulkMaxConcurrency,
 	}
@@ -131,9 +125,7 @@ func (c Config) Validate(usingDefaultSecret bool) error {
 		if strings.TrimSpace(c.KavenegarAPIKey) == "" {
 			return fmt.Errorf("KAVENEGAR_API_KEY is required when KAVENEGAR_ENABLED=true")
 		}
-		if strings.TrimSpace(c.KavenegarBirthdayTemplate) == "" {
-			return fmt.Errorf("KAVENEGAR_BIRTHDAY_TEMPLATE is required when KAVENEGAR_ENABLED=true")
-		}
+
 		if c.SMSBulkBatchSize < 1 || c.SMSBulkBatchSize > 200 {
 			return fmt.Errorf("SMS_BULK_BATCH_SIZE must be between 1 and 200")
 		}

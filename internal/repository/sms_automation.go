@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -44,14 +45,26 @@ func (r *SMSAutomationRepository) Update(ctx context.Context, event string, inpu
 	const q = `
 UPDATE sms_automations
 SET enabled = $2, sender = $3, send_time = $4::text::time,
+    selected_template_id = COALESCE($6::uuid, selected_template_id),
     updated_at = NOW(), updated_by = $5
-WHERE event_type = $1`
-	tag, err := tx.Exec(ctx, q, event, input.Enabled, input.Sender, input.SendTime, actor)
+WHERE event_type = $1
+  AND ($6::uuid IS NULL OR EXISTS (
+      SELECT 1 FROM sms_templates WHERE automation_id = sms_automations.id
+      AND id = $6 AND enabled
+  ))`
+	tag, err := tx.Exec(ctx, q, event, input.Enabled, input.Sender, input.SendTime, actor, input.SelectedTemplateID)
 	if err != nil {
 		return nil, err
 	}
 	if tag.RowsAffected() == 0 {
-		return nil, model.ErrNotFound
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM sms_automations WHERE event_type = $1)`, event).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, model.ErrNotFound
+		}
+		return nil, fmt.Errorf("%w: select an enabled template belonging to this automation", model.ErrInvalidInput)
 	}
 	result, err := getSMSAutomation(ctx, tx, event)
 	if err != nil {
@@ -66,13 +79,13 @@ WHERE event_type = $1`
 func getSMSAutomation(ctx context.Context, tx pgx.Tx, event string) (*model.SMSAutomation, error) {
 	const q = `
 SELECT id, event_type, enabled, sender, LEFT(send_time::text, 5),
-       created_at, updated_at, updated_by
+       created_at, updated_at, updated_by, selected_template_id
 FROM sms_automations
 WHERE event_type = $1`
 	a := &model.SMSAutomation{Templates: make([]model.SMSTemplate, 0)}
 	err := tx.QueryRow(ctx, q, event).Scan(
 		&a.ID, &a.EventType, &a.Enabled, &a.Sender, &a.SendTime,
-		&a.CreatedAt, &a.UpdatedAt, &a.UpdatedBy,
+		&a.CreatedAt, &a.UpdatedAt, &a.UpdatedBy, &a.SelectedTemplateID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, model.ErrNotFound

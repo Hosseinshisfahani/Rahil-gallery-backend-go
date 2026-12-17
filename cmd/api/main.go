@@ -26,8 +26,8 @@ func main() {
 
 	customers := repository.NewRepository(pool)
 	jobs := repository.NewJobRepository(pool)
-	smsAutomation := service.NewSMSAutomationService(repository.NewSMSAutomationRepository(pool))
 	smsProvider := service.NewProvider(cfg)
+	smsAutomation := service.NewSMSAutomationService(repository.NewSMSAutomationRepository(pool), smsProvider)
 	tokens := service.NewJWTProvider(cfg)
 	authSvc := service.NewAuthService(
 		cfg,
@@ -46,15 +46,19 @@ func main() {
 		Workers:   cfg.SMSBulkMaxConcurrency,
 	}
 
-	stopCron, err := service.StartBirthdayCron(ctx, &service.BirthdayRunner{
-		Customers: customers,
-		SMS:       smsProvider,
-		Template:  cfg.KavenegarBirthdayTemplate,
-	}, cfg.SMSBirthdayCron, cfg.SMSBirthdayTZ)
-	if err != nil {
-		log.Fatalf("birthday cron: %v", err)
+	stopCron := func() {}
+	if cfg.KavenegarEnabled {
+		stopCron, err = service.StartBirthdayCron(ctx, &service.BirthdayRunner{
+			Customers: customers,
+			Settings:  smsAutomation,
+			SMS:       smsProvider,
+		})
+		if err != nil {
+			log.Fatalf("birthday cron: %v", err)
+		}
+	} else {
+		log.Print("sms: birthday cron disabled (KAVENEGAR_ENABLED=false)")
 	}
-	defer stopCron()
 
 	app := handler.NewApp(handler.AppDeps{
 		Pool:          pool,
@@ -87,6 +91,7 @@ func main() {
 		log.Printf("shutdown: %v", err)
 	}
 
+	stopCron()
 	if pool != nil {
 		pool.Close()
 	}

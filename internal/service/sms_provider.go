@@ -9,7 +9,7 @@ import (
 )
 
 // NewProvider returns Noop when disabled; otherwise the Kavenegar HTTP client.
-func NewProvider(cfg config.Config) model.Provider {
+func NewProvider(cfg config.Config) model.SMSProvider {
 	if !cfg.KavenegarEnabled {
 		log.Printf("sms: provider=noop (KAVENEGAR_ENABLED=false)")
 		return NewNoop()
@@ -18,7 +18,7 @@ func NewProvider(cfg config.Config) model.Provider {
 		log.Printf("sms: provider=noop (KAVENEGAR_ENABLED=true but API key empty)")
 		return NewNoop()
 	}
-	log.Printf("sms: provider=kavenegar template=%s sender=%s", cfg.KavenegarBirthdayTemplate, cfg.KavenegarSender)
+	log.Printf("sms: provider=kavenegar bulk_sender=%s", cfg.KavenegarSender)
 	return NewKavenegar(cfg.KavenegarAPIKey)
 }
 
@@ -37,4 +37,9 @@ func (p *NoopProvider) SendLookup(ctx context.Context, receptor, template string
 	return nil
 }
 
-var _ model.Provider = (*NoopProvider)(nil)
+func (p *NoopProvider) SendDirect(ctx context.Context, sender, receptor, message string) (model.DirectSMSResult, error) {
+	return model.DirectSMSResult{}, model.ErrSMSDisabled
+}
+
+var _ model.SMSProvider = (*NoopProvider)(nil)
+var _ model.SMSProvider = (*Client)(nil)

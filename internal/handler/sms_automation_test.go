@@ -39,6 +39,18 @@ func (s *automationTestStore) Update(_ context.Context, event string, input mode
 	s.automation.Enabled = input.Enabled
 	s.automation.Sender = input.Sender
 	s.automation.SendTime = input.SendTime
+	if input.SelectedTemplateID != nil {
+		found := false
+		for _, t := range s.automation.Templates {
+			if t.ID == *input.SelectedTemplateID && t.Enabled {
+				found = true
+			}
+		}
+		if !found {
+			return nil, model.ErrInvalidInput
+		}
+		s.automation.SelectedTemplateID = input.SelectedTemplateID
+	}
 	s.automation.UpdatedBy = &actor
 	result := s.automation
 	return &result, nil
@@ -78,13 +90,20 @@ func (s *automationTestStore) DeleteTemplate(_ context.Context, event string, id
 	for i, template := range s.automation.Templates {
 		if template.ID == id {
 			s.automation.Templates = append(s.automation.Templates[:i], s.automation.Templates[i+1:]...)
+			if s.automation.SelectedTemplateID != nil && *s.automation.SelectedTemplateID == id {
+				s.automation.SelectedTemplateID = nil
+			}
 			return nil
 		}
 	}
 	return model.ErrNotFound
 }
 
-func setupAutomationTest() (*fiber.App, service.JWTProvider, *automationTestStore) {
+func setupAutomationTest(providers ...model.DirectSMSProvider) (*fiber.App, service.JWTProvider, *automationTestStore) {
+	var provider model.DirectSMSProvider = service.NewNoop()
+	if len(providers) > 0 {
+		provider = providers[0]
+	}
 	store := &automationTestStore{automation: model.SMSAutomation{
 		ID: uuid.New(), EventType: model.SMSBirthdayEvent, Sender: "1000009540",
 		SendTime: "09:00", Templates: make([]model.SMSTemplate, 0),
@@ -96,7 +115,7 @@ func setupAutomationTest() (*fiber.App, service.JWTProvider, *automationTestStor
 	app := fiber.New()
 	api := app.Group("/api/v1")
 	RegisterAdminSMSRoutes(api, tokens, nil)
-	RegisterAdminSMSAutomationRoutes(api, tokens, service.NewSMSAutomationService(store))
+	RegisterAdminSMSAutomationRoutes(api, tokens, service.NewSMSAutomationService(store, provider))
 	return app, tokens, store
 }
 
@@ -148,6 +167,7 @@ func TestSMSAutomationPermissions(t *testing.T) {
 			{http.MethodGet, automationTestPath},
 			{http.MethodPut, automationTestPath},
 			{http.MethodPost, automationTestPath + "/templates"},
+			{http.MethodPost, automationTestPath + "/test"},
 			{http.MethodPut, templatePath},
 			{http.MethodDelete, templatePath},
 		} {
@@ -243,5 +263,65 @@ func TestSMSAutomationValidation(t *testing.T) {
 	}
 	if store.calls != 0 {
 		t.Fatal("invalid requests reached storage")
+	}
+}
+
+func TestSMSAutomationSelectedTemplateAndTest(t *testing.T) {
+	app, tokens, store := setupAutomationTest()
+	token := automationTestToken(t, tokens, uuid.New(), model.RoleAdmin)
+	data := automationTestRequest(t, app, http.MethodPost, automationTestPath+"/templates", token,
+		`{"message":"{name} عزیز، تولد مبارک"}`, http.StatusCreated)
+	var selected model.SMSTemplate
+	if err := json.Unmarshal(data, &selected); err != nil {
+		t.Fatal(err)
+	}
+	automationTestRequest(t, app, http.MethodPut, automationTestPath, token,
+		`{"enabled":false,"sender":"1000009540","sendTime":"09:00","selectedTemplateId":"`+selected.ID.String()+`"}`, http.StatusOK)
+	if store.automation.SelectedTemplateID == nil || *store.automation.SelectedTemplateID != selected.ID {
+		t.Fatal("selection was not saved")
+	}
+	automationTestRequest(t, app, http.MethodPut, automationTestPath, token,
+		`{"enabled":false,"sender":"1000009540","sendTime":"09:00","selectedTemplateId":"`+uuid.NewString()+`"}`, http.StatusBadRequest)
+	automationTestRequest(t, app, http.MethodPost, automationTestPath+"/test", token,
+		`{"phone":"09123456789","name":"مریم"}`, http.StatusServiceUnavailable)
+	automationTestRequest(t, app, http.MethodPost, automationTestPath+"/test", token,
+		`{"phone":"invalid"}`, http.StatusBadRequest)
+}
+
+type automationTestDelivery struct {
+	calls                 int
+	sender, phone, message string
+}
+
+func (p *automationTestDelivery) SendDirect(_ context.Context, sender, phone, message string) (model.DirectSMSResult, error) {
+	p.calls++
+	p.sender, p.phone, p.message = sender, phone, message
+	return model.DirectSMSResult{MessageID: "123", Status: 1}, nil
+}
+
+func TestSMSAutomationManualSend(t *testing.T) {
+	provider := &automationTestDelivery{}
+	app, tokens, store := setupAutomationTest(provider)
+	admin := automationTestToken(t, tokens, uuid.New(), model.RoleAdmin)
+	data := automationTestRequest(t, app, http.MethodPost, automationTestPath+"/templates", admin,
+		`{"message":"{name} عزیز، تولد مبارک"}`, http.StatusCreated)
+	var selected model.SMSTemplate
+	if err := json.Unmarshal(data, &selected); err != nil {
+		t.Fatal(err)
+	}
+	automationTestRequest(t, app, http.MethodPut, automationTestPath, admin,
+		`{"enabled":false,"sender":"1000009540","sendTime":"09:00","selectedTemplateId":"`+selected.ID.String()+`"}`, http.StatusOK)
+	data = automationTestRequest(t, app, http.MethodPost, automationTestPath+"/test", admin,
+		`{"phone":"09123456789","name":"مریم"}`, http.StatusOK)
+	if provider.calls != 1 || provider.sender != "1000009540" || provider.phone != "989123456789" ||
+		provider.message != "مریم عزیز، تولد مبارک" || store.automation.Enabled {
+		t.Fatalf("unexpected test send: %+v", provider)
+	}
+	var result struct {
+		Accepted  bool   `json:"accepted"`
+		MessageID string `json:"messageId"`
+	}
+	if err := json.Unmarshal(data, &result); err != nil || !result.Accepted || result.MessageID != "123" {
+		t.Fatalf("unexpected test response: %+v (%v)", result, err)
 	}
 }
